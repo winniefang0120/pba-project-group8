@@ -18,7 +18,8 @@ library(ggplot2)
 library(scales)
 
 # 讀取已整理好的每月資料；請保留資料夾原有位置。
-data_file <- file.path("Milestone3_Team_Package", "data_clean", "monthly_data.csv")
+data_file <- file.path("..", "data_clean", "monthly_data.csv")
+if (!file.exists(data_file)) data_file <- file.path("Milestone3_Team_Package", "data_clean", "monthly_data.csv")
 if (!file.exists(data_file)) stop("Cannot find the cleaned data file. Keep the Rmd in the Group8 folder.")
 data <- read.csv(data_file, stringsAsFactors = FALSE)
 data$date <- as.Date(data$date)

@@ -19,7 +19,11 @@ We study whether adding WSTS Asia Pacific semiconductor sales helps us predict T
 
 ```{r analysis-code}
 # Read the cleaned monthly data and sort it by date.
-d <- read.csv("Milestone3_Team_Package/data_clean/monthly_data.csv")
+data_file <- file.path("..", "Milestone3_Team_Package", "data_clean", "monthly_data.csv")
+if (!file.exists(data_file)) {
+  data_file <- file.path("Milestone3_Team_Package", "data_clean", "monthly_data.csv")
+}
+d <- read.csv(data_file)
 d$date <- as.Date(d$date)
 d <- d[order(d$date), ]
 expected_dates <- seq(min(d$date), max(d$date), by = "month")

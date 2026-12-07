@@ -1,5 +1,27 @@
-# pba-project-group8
-Group 8 of PBA 
-### Winnie Fang
-### Edbert Louise
-### Gordon Li
+# PBA Group 8: Taiwan IC Export Forecasts
+
+**Team:** Winnie Fang, Edbert Louise, Gordon Li
+
+We study whether WSTS Asia Pacific semiconductor sales help predict Taiwan's monthly integrated circuit exports (CCC 8542).
+
+## Find our work
+
+- [Milestone 1](milestone1/): project setup.
+- [Milestone 2](milestone2/): [research proposal](milestone2/Milestone2_Research_Proposal_EN.pdf) and initial data preparation.
+- [Milestone 3](Milestone3_Team_Package/): [figures and write-up](Milestone3_Team_Package/上傳的檔案final%20upload%20file/Milestone3_Initial_Analysis.pdf), [R Markdown](Milestone3_Team_Package/上傳的檔案final%20upload%20file/Milestone3_Initial_Analysis.Rmd), [figure code](Milestone3_Team_Package/scripts/make_figures.R).
+- [Milestone 4](milestone4/): [forecast results PDF](milestone4/Milestone4_Forecast_Results.pdf), [R Markdown](milestone4/Milestone4_Forecast_Results.Rmd), [analysis script](milestone4/forecast_analysis.R).
+- [Clean data](Milestone3_Team_Package/data_clean/monthly_data.csv) and [codebook](Milestone3_Team_Package/data_clean/codebook.csv).
+
+## Reproduce the results
+
+Download or clone this repository, open RStudio, and set the working directory to the repository root. Install the packages `rmarkdown`, `knitr`, `ggplot2` and `scales` if needed. A LaTeX installation with XeLaTeX is needed to knit the PDFs.
+
+Run the Milestone 4 analysis from the repository root:
+
+```r
+source("milestone4/forecast_analysis.R")
+```
+
+To produce the report in RStudio, open `milestone4/Milestone4_Forecast_Results.Rmd` and click **Knit**. For Milestone 3, open its R Markdown linked above and click **Knit**. To regenerate the figures separately, set the working directory to `Milestone3_Team_Package` and run `source("scripts/make_figures.R")`.
+
+Data preparation from the original Excel files is explained in [the data package README](Milestone3_Team_Package/README.md). Check WSTS terms before sharing raw or derived data. Removing a file from the current repository does not remove copies already present in Git history.
