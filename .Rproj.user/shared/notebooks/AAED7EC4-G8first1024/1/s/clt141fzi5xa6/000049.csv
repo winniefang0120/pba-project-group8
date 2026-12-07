@@ -1,0 +1,6 @@
+"0",""
+"0","# Plot WSTS's monthly Asia Pacific billings over time."
+"0","plot(project_data$date, project_data$wsts_apac_musd,"
+"0","     type = ""l"", xlab = ""Month"", ylab = ""WSTS Asia Pacific billings (US$ million)"","
+"0","     main = ""WSTS Asia Pacific semiconductor billings"")"
+"0",""

@@ -1,0 +1,86 @@
+---
+title: "Initial Analysis: Taiwan IC Exports and WSTS Sales"
+author: "Group 8"
+output:
+  pdf_document:
+    latex_engine: xelatex
+    number_sections: false
+geometry: margin=1in
+header-includes:
+  - \usepackage{float}
+---
+
+```{r setup, include=FALSE}
+# 安裝一次所需套件：install.packages(c("rmarkdown", "knitr", "ggplot2", "scales"))
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE,
+                      fig.align = "center", fig.pos = "H", out.width = "100%")
+library(ggplot2)
+library(scales)
+
+# 讀取已整理好的每月資料；請保留資料夾原有位置。
+data_file <- file.path("Milestone3_Team_Package", "data_clean", "monthly_data.csv")
+if (!file.exists(data_file)) stop("Cannot find the cleaned data file. Keep the Rmd in the Group8 folder.")
+data <- read.csv(data_file, stringsAsFactors = FALSE)
+data$date <- as.Date(data$date)
+```
+
+Our project asks whether WSTS Asia Pacific semiconductor sales can help predict Taiwan's monthly integrated circuit (IC) export value. The matched data contain 452 months, from January 1989 to August 2026. The figures below give a first look at the data.
+
+## Figure 1. Monthly trends
+
+```{r figure-1, fig.width=8, fig.height=4.6, fig.cap="Monthly Taiwan IC exports and WSTS Asia Pacific sales. Each panel has its own vertical scale. Values are in millions of US dollars."}
+# 把兩組數列整理成繪圖需要的格式。
+long_data <- rbind(
+  data.frame(date = data$date, series = "Taiwan IC exports", value = data$taiwan_export_musd),
+  data.frame(date = data$date, series = "WSTS Asia Pacific sales", value = data$wsts_apac_musd)
+)
+
+ggplot(long_data, aes(x = date, y = value)) +
+  geom_line(color = "#2C6284", linewidth = 0.45) +
+  facet_wrap(~series, ncol = 1, scales = "free_y") +
+  scale_x_date(breaks = as.Date(paste0(seq(1990, 2025, 5), "-01-01")),
+               date_labels = "%Y", expand = expansion(mult = c(0.01, 0.02))) +
+  scale_y_continuous(labels = label_comma()) +
+  labs(x = NULL, y = "US$ million") +
+  theme_minimal(base_size = 11) +
+  theme(strip.text = element_text(face = "bold", hjust = 0),
+        panel.grid.minor = element_blank(), panel.spacing = unit(1, "lines"))
+```
+
+These two charts show Taiwan's IC exports and WSTS Asia Pacific semiconductor sales. Both go up and down from month to month, but both rise over the long run.
+
+Taiwan IC exports increased from about US$76 million in January 1989 to about US$30,764 million in August 2026. Over the same period, WSTS Asia Pacific sales increased from about US$452 million to about US$95,819 million.
+
+The two charts use different vertical scales, so we cannot compare the heights of the lines directly. Both series rise over time, which may make them look positively related. Later, we will compare forecasts to see whether adding WSTS data helps us predict Taiwan's exports more accurately.
+
+\newpage
+
+## Figure 2. Earlier WSTS sales and Taiwan IC exports
+
+```{r figure-2, fig.width=8, fig.height=4.7, fig.cap="Taiwan IC exports in month t and WSTS Asia Pacific sales from two months earlier. Each point is one month. Both axes use logarithmic scales."}
+# 依年份設定點的顏色。
+data$year <- as.integer(format(data$date, "%Y"))
+data$period <- cut(data$year, breaks = c(1988, 2000, 2010, 2020, 2026),
+                   labels = c("1989-2000", "2001-2010", "2011-2020", "2021-2026"))
+
+# 把目標月份的出口額與兩個月前的 WSTS 銷售額配對。
+ggplot(data, aes(x = wsts_apac_lag2_musd, y = taiwan_export_musd, color = period)) +
+  geom_point(alpha = 0.58, size = 1.5) +
+  scale_x_log10(labels = label_comma()) +
+  scale_y_log10(labels = label_comma()) +
+  scale_color_brewer(palette = "Dark2", name = "Year") +
+  labs(x = "WSTS Asia Pacific sales, two months earlier (US$ million)",
+       y = "Taiwan IC exports (US$ million)") +
+  theme_minimal(base_size = 11) +
+  theme(panel.grid.minor = element_blank(), legend.position = "bottom")
+```
+
+This chart compares WSTS Asia Pacific semiconductor sales from two months earlier with Taiwan's IC exports in the current month. Each point represents one month.
+
+The points generally go from the lower left to the upper right. The two variables appear to have a positive relationship: when earlier WSTS sales are higher, Taiwan's exports also tend to be higher.
+
+Many points from 2021 to 2026 are toward the upper right, while most points from 1989 to 2000 are toward the lower left. This may be partly because both series grew over time. We still need to compare forecasts to see whether WSTS data help us predict more accurately.
+
+The chart uses logarithmic scales because the values in the early and recent years are very different. With regular scales, the earlier points might be crowded into the lower left corner. Logarithmic scales make it easier to see how those points are spread out.
+
+**Sources:** Taiwan International Trade Administration, Trade Statistics query (CCC 8542); WSTS, Historical Billings Report, Asia Pacific. Taiwan values follow the report's export and re-export category. WSTS values were converted from thousands to millions of US dollars.

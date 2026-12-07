@@ -1,0 +1,5 @@
+variable,meaning,unit,source/notes
+date,Calendar month of the observation,YYYY-MM-01,Month matched across the source files
+taiwan_export_musd,Monthly export value for Taiwan CCC 8542 integrated circuits,Million US dollars,Trade Administration report; current-period value; report labels query EXPORT+re-exports
+wsts_apac_musd,WSTS monthly semiconductor billings for Asia Pacific,Million US dollars,WSTS Historical Billings Report; converted from thousand US dollars
+wsts_apac_lag2_musd,WSTS Asia Pacific billings from two months before the target month,Million US dollars,Created by shifting each WSTS reporting month forward by two months to align with target month t

@@ -1,0 +1,84 @@
+---
+title: "Can WSTS Data Help Predict Taiwan IC Exports?"
+subtitle: "Milestone 4: First Analysis"
+author: "Group 8"
+output:
+  pdf_document:
+    latex_engine: xelatex
+    number_sections: false
+geometry: margin=1in
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+We study whether adding WSTS Asia Pacific semiconductor sales helps us predict Taiwan's monthly integrated circuit (IC) export value. We compare four methods using the same test months. We measure accuracy with mean absolute error (MAE), the average size of the difference between the prediction and the actual value. A lower MAE means a more accurate forecast in this test.
+
+## R code: data and forecast models
+
+```{r analysis-code}
+# Read the cleaned monthly data and sort it by date.
+d <- read.csv("Milestone3_Team_Package/data_clean/monthly_data.csv")
+d$date <- as.Date(d$date)
+d <- d[order(d$date), ]
+expected_dates <- seq(min(d$date), max(d$date), by = "month")
+stopifnot(identical(d$date, expected_dates), !anyDuplicated(d$date))
+
+# Create the previous-month and previous-year export variables.
+d$export_lag1 <- c(NA_real_, head(d$taiwan_export_musd, -1))
+d$export_lag12 <- c(rep(NA_real_, 12), head(d$taiwan_export_musd, -12))
+d$month <- factor(format(d$date, "%m"), levels = sprintf("%02d", 1:12))
+
+# Fit the models on earlier months and compare them on later months.
+train <- subset(d, date < as.Date("2019-01-01") &
+                  !is.na(export_lag1) & !is.na(wsts_apac_lag2_musd))
+test <- subset(d, date >= as.Date("2019-01-01") &
+                 date <= as.Date("2026-08-01"))
+stopifnot(nrow(test) == 92L)
+stopifnot(!anyNA(test[c("taiwan_export_musd", "export_lag1",
+                        "export_lag12", "wsts_apac_lag2_musd")]))
+
+m1 <- lm(taiwan_export_musd ~ export_lag1 + month, data = train)
+m2 <- lm(taiwan_export_musd ~ export_lag1 + wsts_apac_lag2_musd + month,
+         data = train)
+
+# Make predictions for the same test months.
+pred <- data.frame(date = test$date, actual = test$taiwan_export_musd,
+                   naive = test$export_lag1,
+                   seasonal_naive = test$export_lag12,
+                   model_1 = as.numeric(predict(m1, newdata = test)),
+                   model_2 = as.numeric(predict(m2, newdata = test)))
+stopifnot(!anyNA(pred))
+
+# Calculate the mean absolute error (MAE) of each forecast.
+mae <- vapply(pred[c("naive", "seasonal_naive", "model_1", "model_2")],
+              function(x) mean(abs(pred$actual - x)), numeric(1))
+results <- data.frame(mae_million_usd = as.numeric(mae))
+```
+
+## Forecast results
+
+```{r results-table, results='asis'}
+display <- data.frame(
+  `Forecast method` = c("Naive: previous month's exports",
+                        "Seasonal naive: same month last year",
+                        "Regression 1: without WSTS",
+                        "Regression 2: with WSTS"),
+  `Test MAE (US$ million)` = formatC(results$mae_million_usd,
+                                      format = "f", digits = 2, big.mark = ","),
+  check.names = FALSE
+)
+knitr::kable(display, align = c("l", "r"),
+             caption = "Forecast errors for Taiwan IC exports")
+```
+
+*Note:* One observation is one month. All four methods are compared on the same `r nrow(test)` test months, from January 2019 to August 2026. The two regression models are fitted once using `r nrow(train)` training months, from February 1989 to December 2018. Both use the previous month's Taiwan exports and the month of the year; Regression 2 also uses WSTS sales from two months before the target month. The forecasts use actual earlier export values as inputs.
+
+## What we found
+
+Regression 1, without WSTS data, has the lowest test MAE of US$ `r formatC(mae['model_1'], format='f', digits=2, big.mark=',')` million. Regression 2, which adds WSTS data, has a test MAE of US$ `r formatC(mae['model_2'], format='f', digits=2, big.mark=',')` million. Adding WSTS increased the average error by about US$ `r formatC(mae['model_2'] - mae['model_1'], format='f', digits=2, big.mark=',')` million, or `r sprintf('%.1f', 100 * (mae['model_2'] / mae['model_1'] - 1))`%, compared with Regression 1.
+
+This result is interesting because our earlier scatterplot showed a positive relationship between the two series, but adding WSTS did not improve forecast accuracy in this test. Next, we plan to check how the models perform in different years. We also need to check when the Taiwan and WSTS data were available: our current historical files do not fully show the dates and versions available to a forecaster at each past point in time.
+
+**Sources:** Taiwan International Trade Administration, Trade Statistics query (CCC 8542); WSTS Historical Billings Report, Asia Pacific. Values are in millions of US dollars. The Taiwan report labels the category as exports and re-exports.
