@@ -1,0 +1,183 @@
+---
+title: "Further Analysis of Taiwan IC Export Forecasts"
+author: "Group 8"
+output:
+  pdf_document:
+    latex_engine: xelatex
+    number_sections: false
+geometry: margin=1in
+fontsize: 10pt
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      tidy = FALSE)
+```
+
+This exploratory analysis compares ways to forecast Taiwan's monthly integrated circuit (IC) exports. It also asks whether WSTS Asia Pacific semiconductor sales help improve the forecasts. The test period is January 2019 to August 2026. We have already seen some results from this period, so this is an exploratory comparison.
+
+## 1. Read and prepare the data
+
+```{r data}
+# Install packages once if needed:
+# install.packages(c("forecast", "rmarkdown", "knitr"))
+library(forecast)
+library(knitr)
+
+# Keep monthly_data.csv in the same folder as this R Markdown file.
+d <- read.csv("monthly_data.csv")
+d$date <- as.Date(d$date)
+d <- d[order(d$date), ]
+expected <- seq(min(d$date), max(d$date), by = "month")
+stopifnot(identical(d$date, expected), !anyDuplicated(d$date))
+
+d$lag1 <- c(NA, head(d$taiwan_export_musd, -1))
+d$lag12 <- c(rep(NA, 12), head(d$taiwan_export_musd, -12))
+d$month <- factor(format(d$date, "%m"),
+                  levels = sprintf("%02d", 1:12))
+
+train <- subset(d, date >= as.Date("1989-02-01") &
+                  date <= as.Date("2018-12-01"))
+test <- subset(d, date >= as.Date("2019-01-01") &
+                 date <= as.Date("2026-08-01"))
+stopifnot(nrow(train) == 359, nrow(test) == 92,
+          !anyNA(train[c("taiwan_export_musd", "lag1",
+                         "wsts_apac_lag2_musd")]),
+          !anyNA(test))
+```
+
+Each row is one month. Values are in millions of US dollars. The models use earlier data to predict one month at a time. We assume the required earlier data are available at the prediction time.
+
+## 2. Baselines and regression models
+
+```{r regressions}
+# Fit regression coefficients using the training data only.
+lm1 <- lm(taiwan_export_musd ~ lag1 + month, data = train)
+lm2 <- lm(taiwan_export_musd ~ lag1 + wsts_apac_lag2_musd + month,
+          data = train)
+
+pred <- data.frame(
+  date = test$date,
+  actual = test$taiwan_export_musd,
+  naive = test$lag1,
+  seasonal_naive = test$lag12,
+  regression = as.numeric(predict(lm1, test)),
+  regression_wsts = as.numeric(predict(lm2, test))
+)
+```
+
+## 3. Seasonal ARIMA and ETS
+
+We compare the same seasonal ARIMA structure with and without WSTS. For ETS, the model form is selected using the training data. In the test period, the fitted parameters remain fixed while the models use earlier actual values to update their forecasts.
+
+```{r time-series}
+y_train <- ts(train$taiwan_export_musd,
+              start = c(1989, 2), frequency = 12)
+z_train <- matrix(train$wsts_apac_lag2_musd, ncol = 1,
+                  dimnames = list(NULL, "wsts_lag2"))
+
+# Same ARIMA structure for both models: (0,1,1)(0,1,1)[12].
+fit_a <- Arima(y_train, order = c(0, 1, 1), seasonal = c(0, 1, 1))
+fit_b <- Arima(y_train, order = c(0, 1, 1), seasonal = c(0, 1, 1),
+               xreg = z_train)
+ets_fit <- ets(y_train, model = "ZZZ", ic = "aicc")
+cat("Selected ETS model:", ets_fit$method, "\n")
+
+pred$sarima <- pred$sarima_wsts <- pred$ets <- NA_real_
+for (i in seq_len(nrow(test))) {
+  before <- rbind(train, test[seq_len(i - 1), ])
+  yy <- ts(before$taiwan_export_musd,
+           start = c(1989, 2), frequency = 12)
+  zz <- matrix(before$wsts_apac_lag2_musd, ncol = 1,
+               dimnames = list(NULL, "wsts_lag2"))
+  next_z <- matrix(test$wsts_apac_lag2_musd[i], ncol = 1,
+                   dimnames = list(NULL, "wsts_lag2"))
+  pred$sarima[i] <- as.numeric(
+    forecast(Arima(yy, model = fit_a), h = 1)$mean)
+  pred$sarima_wsts[i] <- as.numeric(
+    forecast(Arima(yy, model = fit_b, xreg = zz),
+             xreg = next_z, h = 1)$mean)
+  pred$ets[i] <- as.numeric(
+    forecast(ets(yy, model = ets_fit, use.initial.values = TRUE),
+             h = 1)$mean)
+}
+stopifnot(!anyNA(pred))
+```
+
+## 4. ETS with a WSTS adjustment
+
+This is a two-step method. First, ETS makes a forecast. Second, a regression estimates how the earlier WSTS value relates to past ETS forecast errors. We use historical one-step-ahead errors from 1995 to 2018 to estimate this adjustment, and keep the adjustment fixed during the test period.
+
+For the historical errors, we select and fit ETS at the start of each year using data through the previous December. Within that year, we keep those parameters fixed and update using previous months. These historical ETS models may differ from the final ETS model fitted through 2018; this is a limitation of the adjustment method.
+
+```{r correction}
+historical <- list()
+for (yr in 1995:2018) {
+  current <- train[format(train$date, "%Y") == as.character(yr), ]
+  prior <- train[train$date < as.Date(sprintf("%d-01-01", yr)), ]
+  y0 <- ts(prior$taiwan_export_musd,
+           start = c(1989, 2), frequency = 12)
+  fit_year <- ets(y0, model = "ZZZ", ic = "aicc")
+  for (i in seq_len(nrow(current))) {
+    available <- rbind(prior, current[seq_len(i - 1), ])
+    yy <- ts(available$taiwan_export_musd,
+             start = c(1989, 2), frequency = 12)
+    base <- as.numeric(forecast(
+      ets(yy, model = fit_year, use.initial.values = TRUE), h = 1)$mean)
+    historical[[length(historical) + 1]] <- data.frame(
+      date = current$date[i], actual = current$taiwan_export_musd[i],
+      ets_forecast = base, wsts_lag2 = current$wsts_apac_lag2_musd[i])
+  }
+}
+past <- do.call(rbind, historical)
+past$error <- past$actual - past$ets_forecast
+stopifnot(nrow(past) == 288, max(past$date) < min(test$date),
+          !anyNA(past))
+
+adjustment <- lm(error ~ wsts_lag2, data = past)
+# A constant-only adjustment gives another useful comparison.
+pred$ets_constant <- pred$ets + mean(past$error)
+pred$ets_wsts <- pred$ets + as.numeric(predict(
+  adjustment, newdata = data.frame(wsts_lag2 = test$wsts_apac_lag2_musd)))
+```
+
+## 5. Forecast error comparison
+
+MAE is the average absolute difference between the predicted and actual value. A smaller MAE means the forecasts were closer on average in this test period.
+
+```{r comparison}
+methods <- c("naive", "seasonal_naive", "regression", "regression_wsts",
+             "sarima", "sarima_wsts", "ets", "ets_constant", "ets_wsts")
+labels <- c("Naive", "Seasonal naive", "Regression without WSTS",
+            "Regression with WSTS", "Seasonal ARIMA without WSTS",
+            "Seasonal ARIMA with WSTS", "ETS", "ETS + constant adjustment",
+            "ETS + WSTS adjustment")
+mae <- vapply(pred[methods], function(x) mean(abs(pred$actual - x)),
+              numeric(1))
+results <- data.frame(Method = labels, Months = nrow(pred),
+                      `MAE (US$ million)` = round(mae, 2),
+                      check.names = FALSE)
+kable(results, row.names = FALSE, caption = "Test forecast errors")
+```
+
+The unadjusted ETS MAE is `r sprintf('%.2f', mae['ets'])` million US dollars. The ETS plus WSTS adjustment has an MAE of `r sprintf('%.2f', mae['ets_wsts'])` million US dollars. In this test the WSTS adjustment increases the error by `r sprintf('%.2f', mae['ets_wsts'] - mae['ets'])` million US dollars. The constant-only adjustment also allows us to check whether WSTS adds value beyond a simple correction.
+
+## 6. ETS results by year
+
+```{r yearly}
+annual <- do.call(rbind, lapply(split(pred, format(pred$date, "%Y")),
+  function(z) data.frame(
+    Year = format(z$date[1], "%Y"), Months = nrow(z),
+    `ETS MAE` = round(mean(abs(z$actual - z$ets)), 2),
+    `ETS + WSTS MAE` = round(mean(abs(z$actual - z$ets_wsts)), 2),
+    check.names = FALSE)))
+kable(annual, row.names = FALSE, caption = "ETS test errors by year")
+```
+
+The WSTS adjustment does not improve ETS in every year. The 2026 row covers January through August only. We should not assume that results for one year will hold in other years.
+
+## 7. Interpretation and limitations
+
+In this comparison, adding WSTS to the seasonal ARIMA model gives a lower test MAE, while the WSTS adjustment increases the ETS test MAE. These are results for the chosen models and period; they do not establish that WSTS always helps or never helps. The sample and some test results were already viewed before this exploration. Historical values may have been revised, and we have not confirmed the exact data release dates or versions for every forecast. This report does not calculate confidence intervals or hypothesis tests.
+
+**Sources:** Taiwan International Trade Administration, trade statistics query for CCC 8542; World Semiconductor Trade Statistics, Historical Billings Report, Asia Pacific. The Taiwan report labels the category as exports and re-exports.
