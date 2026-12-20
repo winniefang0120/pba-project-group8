@@ -12,6 +12,7 @@ run_report_checks <- function() {
 
   previous <- setwd("report_checks")
   on.exit(setwd(previous), add = TRUE)
+  source("submission_inference.R", local = analysis)
   source("report_diagnostics.R", local = analysis)
   source("forecast_error_sensitivity.R", local = analysis)
   source("forecast_error_model_trim.R", local = analysis)
