@@ -1,0 +1,601 @@
+---
+title: "Statistical Analysis and 95% Confidence Intervals for Taiwan IC Export Forecasts"
+subtitle: "Companion Report for Section 5.4 of Group 8 Final Report"
+author: "Gordon Li (Group 8: Winnie Fang, Edbert Louise, Gordon Li)"
+date: "December 19, 2026"
+output:
+  pdf_document:
+    latex_engine: xelatex
+    number_sections: true
+    toc: false
+geometry: margin=0.8in
+fontsize: 10pt
+header-includes:
+  - \usepackage{booktabs}
+  - \usepackage{float}
+  - \usepackage{caption}
+  - \captionsetup[table]{skip=5pt}
+  - \captionsetup[figure]{skip=5pt}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  message = FALSE,
+  warning = FALSE,
+  fig.align = "center",
+  fig.pos = "H"
+)
+suppressPackageStartupMessages({
+  library(forecast)
+  library(sandwich)
+  library(lmtest)
+  library(boot)
+  library(ggplot2)
+  library(knitr)
+  library(kableExtra)
+})
+set.seed(20261219)
+```
+
+```{r run-models, include=FALSE}
+# Keep monthly_data.csv in the same folder as this R Markdown file.
+d <- read.csv("monthly_data.csv")
+d$date <- as.Date(d$date)
+d <- d[order(d$date), ]
+expected <- seq(min(d$date), max(d$date), by = "month")
+stopifnot(identical(d$date, expected), !anyDuplicated(d$date))
+
+d$lag1 <- c(NA, head(d$taiwan_export_musd, -1))
+d$lag12 <- c(rep(NA, 12), head(d$taiwan_export_musd, -12))
+d$month <- factor(format(d$date, "%m"), levels = sprintf("%02d", 1:12))
+
+# Log-growth variables (matching Paper review.pptx follow-up checks)
+d$log_y <- log(d$taiwan_export_musd)
+d$log_wsts_lag2 <- log(d$wsts_apac_lag2_musd)
+d$dlog_y <- c(NA, diff(d$log_y))
+d$dlog_y_lag1 <- c(NA, head(d$dlog_y, -1))
+d$dlog_wsts_lag2 <- c(NA, diff(d$log_wsts_lag2))
+
+train <- subset(d, date >= as.Date("1989-02-01") & date <= as.Date("2018-12-01"))
+test  <- subset(d, date >= as.Date("2019-01-01") & date <= as.Date("2026-08-01"))
+stopifnot(nrow(train) == 359, nrow(test) == 92)
+
+# 1. Fixed regressions (Milestone 4 & Further Analysis)
+lm1 <- lm(taiwan_export_musd ~ lag1 + month, data = train)
+lm2 <- lm(taiwan_export_musd ~ lag1 + wsts_apac_lag2_musd + month, data = train)
+
+p_lm1_pi <- predict(lm1, newdata = test, interval = "prediction", level = 0.95)
+p_lm2_pi <- predict(lm2, newdata = test, interval = "prediction", level = 0.95)
+
+pred <- data.frame(
+  date = test$date,
+  actual = test$taiwan_export_musd,
+  naive = test$lag1,
+  seasonal_naive = test$lag12,
+  regression = as.numeric(p_lm1_pi[, "fit"]),
+  regression_wsts = as.numeric(p_lm2_pi[, "fit"])
+)
+
+# 2. Seasonal ARIMA and ETS (exact match to Further_Analysis.Rmd)
+y_train <- ts(train$taiwan_export_musd, start = c(1989, 2), frequency = 12)
+z_train <- matrix(train$wsts_apac_lag2_musd, ncol = 1, dimnames = list(NULL, "wsts_lag2"))
+
+fit_a <- Arima(y_train, order = c(0, 1, 1), seasonal = c(0, 1, 1))
+fit_b <- Arima(y_train, order = c(0, 1, 1), seasonal = c(0, 1, 1), xreg = z_train)
+ets_fit <- ets(y_train, model = "ZZZ", ic = "aicc")
+
+pred$sarima <- pred$sarima_wsts <- pred$ets <- NA_real_
+pi_lo <- data.frame(
+  regression = p_lm1_pi[, "lwr"],
+  regression_wsts = p_lm2_pi[, "lwr"],
+  sarima = NA_real_, sarima_wsts = NA_real_, ets = NA_real_
+)
+pi_hi <- data.frame(
+  regression = p_lm1_pi[, "upr"],
+  regression_wsts = p_lm2_pi[, "upr"],
+  sarima = NA_real_, sarima_wsts = NA_real_, ets = NA_real_
+)
+
+for (i in seq_len(nrow(test))) {
+  before <- rbind(train, test[seq_len(i - 1), ])
+  yy <- ts(before$taiwan_export_musd, start = c(1989, 2), frequency = 12)
+  zz <- matrix(before$wsts_apac_lag2_musd, ncol = 1, dimnames = list(NULL, "wsts_lag2"))
+  next_z <- matrix(test$wsts_apac_lag2_musd[i], ncol = 1, dimnames = list(NULL, "wsts_lag2"))
+
+  fc_a <- forecast(Arima(yy, model = fit_a), h = 1, level = 95)
+  fc_b <- forecast(Arima(yy, model = fit_b, xreg = zz), xreg = next_z, h = 1, level = 95)
+  fc_e <- forecast(ets(yy, model = ets_fit, use.initial.values = TRUE), h = 1, level = 95)
+
+  pred$sarima[i]      <- as.numeric(fc_a$mean)
+  pred$sarima_wsts[i] <- as.numeric(fc_b$mean)
+  pred$ets[i]         <- as.numeric(fc_e$mean)
+
+  pi_lo$sarima[i]      <- as.numeric(fc_a$lower)
+  pi_hi$sarima[i]      <- as.numeric(fc_a$upper)
+  pi_lo$sarima_wsts[i] <- as.numeric(fc_b$lower)
+  pi_hi$sarima_wsts[i] <- as.numeric(fc_b$upper)
+  pi_lo$ets[i]         <- as.numeric(fc_e$lower)
+  pi_hi$ets[i]         <- as.numeric(fc_e$upper)
+}
+
+# 3. ETS two-step adjustment (1995-2018 historical one-step-ahead errors)
+historical <- list()
+for (yr in 1995:2018) {
+  current <- train[format(train$date, "%Y") == as.character(yr), ]
+  prior <- train[train$date < as.Date(sprintf("%d-01-01", yr)), ]
+  y0 <- ts(prior$taiwan_export_musd, start = c(1989, 2), frequency = 12)
+  fit_year <- ets(y0, model = "ZZZ", ic = "aicc")
+  for (i in seq_len(nrow(current))) {
+    available <- rbind(prior, current[seq_len(i - 1), ])
+    yy <- ts(available$taiwan_export_musd, start = c(1989, 2), frequency = 12)
+    base <- as.numeric(forecast(ets(yy, model = fit_year, use.initial.values = TRUE), h = 1)$mean)
+    historical[[length(historical) + 1]] <- data.frame(
+      date = current$date[i], actual = current$taiwan_export_musd[i],
+      ets_forecast = base, wsts_lag2 = current$wsts_apac_lag2_musd[i]
+    )
+  }
+}
+past <- do.call(rbind, historical)
+past$error <- past$actual - past$ets_forecast
+stopifnot(nrow(past) == 288)
+
+adjustment <- lm(error ~ wsts_lag2, data = past)
+pred$ets_constant <- pred$ets + mean(past$error)
+pred$ets_wsts <- pred$ets + as.numeric(predict(
+  adjustment, newdata = data.frame(wsts_lag2 = test$wsts_apac_lag2_musd)
+))
+
+# 4. Supplementary expanding-window and log-growth regressions (Paper review.pptx)
+train_gr <- subset(d, date >= as.Date("1989-03-01") & date <= as.Date("2018-12-01"))
+gm1 <- lm(dlog_y ~ dlog_y_lag1 + month, data = train_gr)
+gm2 <- lm(dlog_y ~ dlog_y_lag1 + dlog_wsts_lag2 + month, data = train_gr)
+pred$growth_fixed      <- test$lag1 * exp(as.numeric(predict(gm1, newdata = test)))
+pred$growth_fixed_wsts <- test$lag1 * exp(as.numeric(predict(gm2, newdata = test)))
+
+pred$reg_exp <- pred$reg_exp_wsts <- pred$growth_exp <- pred$growth_exp_wsts <- NA_real_
+for (i in seq_len(nrow(test))) {
+  before_lvl <- rbind(train, test[seq_len(i - 1), ])
+  m1_i <- lm(taiwan_export_musd ~ lag1 + month, data = before_lvl)
+  m2_i <- lm(taiwan_export_musd ~ lag1 + wsts_apac_lag2_musd + month, data = before_lvl)
+  pred$reg_exp[i]      <- as.numeric(predict(m1_i, newdata = test[i, ]))
+  pred$reg_exp_wsts[i] <- as.numeric(predict(m2_i, newdata = test[i, ]))
+
+  before_gr <- rbind(train_gr, test[seq_len(i - 1), ])
+  g1_i <- lm(dlog_y ~ dlog_y_lag1 + month, data = before_gr)
+  g2_i <- lm(dlog_y ~ dlog_y_lag1 + dlog_wsts_lag2 + month, data = before_gr)
+  pred$growth_exp[i]      <- test$lag1[i] * exp(as.numeric(predict(g1_i, newdata = test[i, ])))
+  pred$growth_exp_wsts[i] <- test$lag1[i] * exp(as.numeric(predict(g2_i, newdata = test[i, ])))
+}
+
+# Helper: compute Standard t, Newey-West HAC, and Moving Block Bootstrap 95% CIs
+mean_ci_suite <- function(x, B = 5000, block_len = 6) {
+  n <- length(x)
+  est <- mean(x)
+  se_iid <- sd(x) / sqrt(n)
+  tcrit <- qt(0.975, df = n - 1)
+  ci_t <- c(est - tcrit * se_iid, est + tcrit * se_iid)
+
+  fit0 <- lm(x ~ 1)
+  se_nw <- sqrt(as.numeric(NeweyWest(fit0, prewhite = FALSE)))
+  ci_nw <- c(est - tcrit * se_nw, est + tcrit * se_nw)
+  p_nw <- 2 * pt(-abs(est / se_nw), df = n - 1)
+  p_t  <- 2 * pt(-abs(est / se_iid), df = n - 1)
+
+  tb <- tsboot(x, statistic = function(z) mean(z), R = B, l = block_len, sim = "fixed")
+  ci_boot <- as.numeric(quantile(tb$t, probs = c(0.025, 0.975)))
+
+  c(est = est, se_iid = se_iid, t_lo = ci_t[1], t_hi = ci_t[2], p_t = p_t,
+    se_nw = se_nw, nw_lo = ci_nw[1], nw_hi = ci_nw[2], p_nw = p_nw,
+    boot_lo = ci_boot[1], boot_hi = ci_boot[2])
+}
+
+fmt_ci <- function(lo, hi, digits = 2) {
+  sprintf(paste0("[%.", digits, "f, %.", digits, "f]"), lo, hi)
+}
+fmt_p <- function(p) {
+  ifelse(p < 0.0001, "<0.0001", sprintf("%.4f", p))
+}
+```
+
+# Overview and Key Findings
+
+This document provides the complete statistical analysis and **95% confidence intervals (95% CIs)** for **Section 5.4 (Statistical Analysis)** of the Group 8 Final Report. It reproduces all nine forecasting models evaluated in Table 1 of `Group8_Final_Report_Draft_EN_updated.docx` (and `Further_Analysis.Rmd`), together with the supplementary correlation, expanding-window, and log-growth checks from `Paper review.pptx`, on the exact same 92 monthly test observations (January 2019 to August 2026; training period February 1989 to December 2018, $n = 359$).
+
+**Main statistical conclusions at the 95% confidence level:**
+
+1. **No statistically significant MAE improvement from adding WSTS:** Across every forecasting framework examined—Seasonal ARIMA, ETS with WSTS adjustment, expanding-window level regression, and fixed or expanding log-growth regressions—the 95% confidence interval for the paired MAE difference ($\Delta\text{MAE} = \text{MAE}_{\text{with WSTS}} - \text{MAE}_{\text{without WSTS}}$) crosses zero across all three inference methods (Newey-West HAC, standard paired $t$, and Moving Block Bootstrap), with Diebold-Mariano MAE $p \ge 0.1358$.
+2. **Significant deterioration in the fixed level regression:** In the Milestone 4 fixed-parameter linear regression, adding earlier WSTS sales significantly *increases* MAE by **+335.97 US\$ million** (+29.40%; Newey-West HAC 95% CI: `[+127.38, +544.57]`, $p = 0.0019$; Diebold-Mariano MAE $p = 0.0006$).
+3. **Model specification drives statistically significant accuracy gains:** Moving from Naive or fixed level regression to Seasonal ARIMA or `ETS(M,A,M)` significantly reduces MAE by **310.86 to 367.29 US\$ million** ($p \le 0.0024$). Seasonal ARIMA and `ETS(M,A,M)` perform comparably ($p = 0.6488$), while `ETS(M,A,M)` provides far better calibrated 95% prediction intervals (100.0% empirical coverage vs. 41.3% for additive-variance SARIMA) due to its multiplicative error structure.
+
+# Statistical Methodology and Rationale for Time-Series Forecast Errors
+
+Standard textbook confidence intervals and $t$-tests assume independent and identically distributed (i.i.d.) normal observations. Monthly time-series forecast errors from January 2019 to August 2026 violate these assumptions in three important ways:
+
+1. **Autocorrelation (serial dependence):** Semiconductor cycles, macroeconomic shocks, and model specification biases persist across consecutive months, so monthly absolute errors $|e_t|$ and paired loss differentials $d_t = |e_{A,t}| - |e_{B,t}|$ can be serially correlated. Treating them as independent understates standard errors.
+2. **Heteroskedasticity (scale growth):** Taiwan IC exports roughly tripled to quadrupled during the 2019–2026 test period (rising above US\$30,000 million in 2026). Consequently, dollar forecast error variance is much larger in later years than in 2019–2020.
+3. **Right-skewness and non-normality:** Absolute forecast errors $|e_t| \ge 0$ are strictly non-negative and right-skewed, especially during the 2026 export surge.
+
+To address all three properties transparently—while keeping a familiar benchmark—we report **three 95% confidence interval methods** alongside formal hypothesis tests:
+
+- **Newey-West HAC 95% CI (primary time-series inference):** Uses the heteroskedasticity- and autocorrelation-consistent (HAC) variance estimator (`sandwich::NeweyWest`, automatic bandwidth without prewhitening) on the intercept-only model $x_t = \mu + u_t$, paired with the $t_{n-1}$ critical value ($df = 91$).
+- **Standard $t$-based 95% CI (i.i.d. baseline):** $\bar{x} \pm t_{0.975,\,91}\,(s/\sqrt{n})$, reported for direct comparison with the HAC and bootstrap intervals.
+- **Moving Block Bootstrap (MBB) 95% CI (non-parametric time-series check):** Resamples contiguous 6-month blocks (`boot::tsboot`, $B = 5{,}000$, fixed block length $l = 6$) to preserve local temporal dependence without assuming normality.
+- **Paired Forecast Accuracy Tests:** Because all models are evaluated on the exact same 92 months, checking whether two individual MAE CIs overlap ignores positive error correlation across models. We therefore test the paired loss differential $d_t = |y_t - \hat{y}_{A,t}| - |y_t - \hat{y}_{B,t}|$ directly using (i) the **Diebold-Mariano (DM) test** (`forecast::dm.test`, $h=1$, with Harvey-Leybourne-Newbold small-sample adjustment) under both MAE (`power = 1`, primary metric) and MSE (`power = 2`, sensitivity check), (ii) the **Newey-West HAC $t$-test** on $d_t$, and (iii) the non-parametric **Wilcoxon signed-rank test**.
+
+*Exploratory caveat:* As noted in `Group8_Final_Report_Draft_EN_updated.docx`, the sample and Milestone 4 test results were already viewed before designing the Seasonal ARIMA, ETS, and follow-up models. Therefore, all 95% CIs and $p$-values quantify statistical uncertainty for an exploratory comparison rather than a pre-registered confirmatory test.
+
+# Test MAE, RMSE, and MAPE with 95% Confidence Intervals
+
+Table 1 reports test-period MAE (US\$ million) with all three 95% CI methods (Standard $t$, Newey-West HAC, and Moving Block Bootstrap), together with RMSE and MAPE (Newey-West 95% CI). All nine core model point estimates match Table 1 of `Group8_Final_Report_Draft_EN_updated.docx` identically.
+
+```{r mae-table}
+methods <- c("naive", "seasonal_naive", "regression", "regression_wsts",
+             "sarima", "sarima_wsts", "ets", "ets_constant", "ets_wsts",
+             "reg_exp", "reg_exp_wsts", "growth_fixed", "growth_fixed_wsts",
+             "growth_exp", "growth_exp_wsts")
+labels <- c("Naive", "Seasonal naive", "Regression without WSTS",
+            "Regression with WSTS", "Seasonal ARIMA without WSTS",
+            "Seasonal ARIMA with WSTS", "ETS", "ETS + constant adjustment",
+            "ETS + WSTS adjustment",
+            "Reg (expanding) without WSTS*", "Reg (expanding) with WSTS*",
+            "Log-Growth (fixed) without WSTS*", "Log-Growth (fixed) with WSTS*",
+            "Log-Growth (expanding) without WSTS*", "Log-Growth (expanding) with WSTS*")
+
+mae_raw <- list()
+mae_disp <- list()
+for (k in seq_along(methods)) {
+  m <- methods[k]
+  ae <- abs(pred$actual - pred[[m]])
+  ape <- 100 * ae / pred$actual
+  s_ae <- mean_ci_suite(ae)
+  s_ape <- mean_ci_suite(ape)
+  rmse <- sqrt(mean((pred$actual - pred[[m]])^2))
+  mae_raw[[k]] <- data.frame(
+    Method = labels[k], MAE = s_ae["est"],
+    NW_lo = s_ae["nw_lo"], NW_hi = s_ae["nw_hi"],
+    t_lo = s_ae["t_lo"], t_hi = s_ae["t_hi"],
+    boot_lo = s_ae["boot_lo"], boot_hi = s_ae["boot_hi"]
+  )
+  mae_disp[[k]] <- data.frame(
+    `Forecast Method` = labels[k],
+    `MAE` = sprintf("%.2f", s_ae["est"]),
+    `Standard t 95% CI` = fmt_ci(s_ae["t_lo"], s_ae["t_hi"]),
+    `Newey-West HAC 95% CI` = fmt_ci(s_ae["nw_lo"], s_ae["nw_hi"]),
+    `Block Boot 95% CI` = fmt_ci(s_ae["boot_lo"], s_ae["boot_hi"]),
+    `RMSE` = sprintf("%.2f", rmse),
+    `MAPE % [NW 95% CI]` = sprintf("%.2f %s", s_ape["est"], fmt_ci(s_ape["nw_lo"], s_ape["nw_hi"])),
+    check.names = FALSE
+  )
+}
+mae_plot_df <- do.call(rbind, mae_raw)
+mae_table_df <- do.call(rbind, mae_disp)
+
+kable(mae_table_df, format = "latex", booktabs = TRUE, row.names = FALSE,
+      align = c("l", "r", "c", "c", "c", "r", "c"),
+      caption = "Test-period forecast accuracy with 95\\% confidence intervals (Jan 2019--Aug 2026, $n = 92$ months; MAE and RMSE in US\\$ million). *Supplementary models from Paper review.pptx.") %>%
+  kable_styling(latex_options = c("HOLD_position", "scale_down", "striped"), font_size = 8.5) %>%
+  pack_rows("Core Models (Group 8 Final Report Table 1)", 1, 9) %>%
+  pack_rows("Supplementary Expanding-Window and Log-Growth Models (Paper Review)", 10, 15)
+```
+
+Notice that Newey-West HAC and Moving Block Bootstrap 95% CIs are consistently wider than the i.i.d. standard $t$ intervals (for example, Seasonal ARIMA without WSTS widens from `[658.39, 1005.62]` under i.i.d. $t$ to `[597.59, 1066.41]` under Newey-West HAC), confirming positive serial correlation and time-varying variance in monthly absolute errors.
+
+```{r fig1-mae, fig.width=10, fig.height=5.8, fig.cap="Test MAE with Newey-West HAC 95% confidence intervals across all core and supplementary models (n = 92 test months, Jan 2019 to Aug 2026)."}
+mae_plot_df$Method <- factor(mae_plot_df$Method, levels = rev(mae_plot_df$Method))
+mae_plot_df$Group <- ifelse(grepl("with WSTS|\\+ WSTS", mae_plot_df$Method, ignore.case = FALSE),
+                            "With WSTS", "Without WSTS")
+
+ggplot(mae_plot_df, aes(x = MAE, y = Method, color = Group)) +
+  geom_errorbarh(aes(xmin = NW_lo, xmax = NW_hi), height = 0.28, linewidth = 0.8) +
+  geom_point(size = 2.6) +
+  geom_text(aes(x = NW_hi + 75, label = sprintf("%.2f  [%.1f, %.1f]", MAE, NW_lo, NW_hi)),
+            hjust = 0, size = 2.8, show.legend = FALSE) +
+  scale_color_manual(values = c("Without WSTS" = "#1f77b4", "With WSTS" = "#d62728")) +
+  coord_cartesian(xlim = c(0, max(mae_plot_df$NW_hi) * 1.42)) +
+  labs(
+    title = "Test MAE with Newey-West HAC 95% Confidence Intervals",
+    subtitle = "Taiwan IC Exports (Jan 2019 - Aug 2026, n = 92 months)",
+    x = "Mean Absolute Error (US$ million)", y = NULL, color = NULL
+  ) +
+  theme_minimal(base_size = 10.5) +
+  theme(legend.position = "top", panel.grid.minor = element_blank(),
+        plot.margin = margin(6, 18, 6, 6))
+```
+
+# Paired MAE Differences ($\Delta$MAE) and Diebold-Mariano Tests
+
+To test directly whether adding WSTS—or changing model architecture—improves forecast accuracy, Table 2 reports paired MAE differences $\Delta\text{MAE} = \text{MAE}(\text{Model A}) - \text{MAE}(\text{Model B})$ (negative values favor Model A) with all three 95% CI methods and four hypothesis tests.
+
+```{r paired-tests}
+pairs <- list(
+  c("regression_wsts", "regression", "Reg + WSTS vs. Reg (Fixed)"),
+  c("sarima_wsts", "sarima", "SARIMA + WSTS vs. SARIMA"),
+  c("ets_wsts", "ets", "ETS + WSTS vs. ETS"),
+  c("ets_wsts", "ets_constant", "ETS + WSTS vs. ETS + Constant"),
+  c("ets_constant", "ets", "ETS + Constant vs. ETS"),
+  c("reg_exp_wsts", "reg_exp", "Reg + WSTS vs. Reg (Expanding)*"),
+  c("growth_fixed_wsts", "growth_fixed", "Log-Growth + WSTS vs. No WSTS (Fixed)*"),
+  c("growth_exp_wsts", "growth_exp", "Log-Growth + WSTS vs. No WSTS (Exp)*"),
+  c("sarima", "regression", "SARIMA vs. Reg (Fixed)"),
+  c("sarima", "naive", "SARIMA vs. Naive"),
+  c("ets", "naive", "ETS vs. Naive"),
+  c("growth_exp", "regression", "Log-Growth (Exp) vs. Reg (Fixed)*"),
+  c("sarima_wsts", "ets", "SARIMA + WSTS vs. ETS"),
+  c("sarima", "ets", "SARIMA vs. ETS")
+)
+
+pair_raw <- list()
+pair_disp <- list()
+for (k in seq_along(pairs)) {
+  mA <- pairs[[k]][1]; mB <- pairs[[k]][2]; lbl <- pairs[[k]][3]
+  eA <- pred$actual - pred[[mA]]
+  eB <- pred$actual - pred[[mB]]
+  d_abs <- abs(eA) - abs(eB)
+  s_d <- mean_ci_suite(d_abs)
+  dm1 <- dm.test(eA, eB, alternative = "two.sided", h = 1, power = 1)
+  dm2 <- dm.test(eA, eB, alternative = "two.sided", h = 1, power = 2)
+  wt  <- wilcox.test(abs(eA), abs(eB), paired = TRUE)
+  pct <- 100 * (mean(abs(eA)) / mean(abs(eB)) - 1)
+
+  pair_raw[[k]] <- data.frame(
+    Comparison = lbl, Diff = unname(s_d["est"]), NW_lo = unname(s_d["nw_lo"]), NW_hi = unname(s_d["nw_hi"]),
+    p_NW = unname(s_d["p_nw"]), DM_MAE_p = unname(dm1$p.value)
+  )
+  pair_disp[[k]] <- data.frame(
+    `Comparison (Model A - Model B)` = lbl,
+    `Delta MAE` = sprintf("%+.2f (%+.1f%%)", unname(s_d["est"]), pct),
+    `Standard t 95% CI` = fmt_ci(unname(s_d["t_lo"]), unname(s_d["t_hi"])),
+    `Newey-West HAC 95% CI` = fmt_ci(unname(s_d["nw_lo"]), unname(s_d["nw_hi"])),
+    `Block Boot 95% CI` = fmt_ci(unname(s_d["boot_lo"]), unname(s_d["boot_hi"])),
+    `p (NW)` = fmt_p(unname(s_d["p_nw"])),
+    `DM MAE p` = fmt_p(unname(dm1$p.value)),
+    `DM MSE p` = fmt_p(unname(dm2$p.value)),
+    `Wilcoxon p` = fmt_p(unname(wt$p.value)),
+    check.names = FALSE
+  )
+}
+pair_plot_df <- do.call(rbind, pair_raw)
+pair_table_df <- do.call(rbind, pair_disp)
+rownames(pair_table_df) <- NULL
+
+kable(pair_table_df, format = "latex", booktabs = TRUE, row.names = FALSE,
+      align = c("l", "r", "c", "c", "c", "r", "r", "r", "r"),
+      caption = "Paired forecast error differences ($\\Delta\\text{MAE} = \\text{MAE}_A - \\text{MAE}_B$, US\\$ million) with 95\\% CIs and hypothesis tests ($n = 92$). Negative values indicate Model A is more accurate.") %>%
+  kable_styling(latex_options = c("HOLD_position", "scale_down", "striped"), font_size = 8) %>%
+  pack_rows("Effect of Adding WSTS (With WSTS minus Without WSTS)", 1, 8) %>%
+  pack_rows("Cross-Model Structure Comparisons", 9, 14)
+```
+
+```{r fig2-delta, fig.width=9.5, fig.height=4.8, fig.cap="Paired MAE difference (With WSTS minus Without WSTS) with Newey-West HAC 95% confidence intervals (n = 92 test months). Only the fixed level regression shows a statistically significant difference, and it is a significant deterioration."}
+wsts_plot <- pair_plot_df[c(1, 2, 3, 4, 6, 7, 8), ]
+wsts_plot$Comparison <- factor(wsts_plot$Comparison, levels = rev(wsts_plot$Comparison))
+wsts_plot$Sig <- ifelse(wsts_plot$p_NW < 0.05, "p < 0.05 (Significant)", "p >= 0.05 (Not Significant)")
+
+ggplot(wsts_plot, aes(x = Diff, y = Comparison, color = Sig)) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "gray40", linewidth = 0.7) +
+  geom_errorbarh(aes(xmin = NW_lo, xmax = NW_hi), height = 0.25, linewidth = 0.85) +
+  geom_point(size = 3.0) +
+  geom_text(aes(label = sprintf("%+.2f [%+.2f, %+.2f] (DM p=%.3f)", Diff, NW_lo, NW_hi, DM_MAE_p)),
+            vjust = -0.85, size = 2.9, show.legend = FALSE) +
+  scale_color_manual(values = c("p < 0.05 (Significant)" = "#d62728",
+                                "p >= 0.05 (Not Significant)" = "#2b5c8f")) +
+  coord_cartesian(xlim = c(-190, 590)) +
+  labs(
+    title = "Effect of Adding WSTS on Forecast MAE (Paired Difference, 95% HAC CI)",
+    subtitle = "Negative = WSTS reduces error; Positive = WSTS increases error (n = 92 test months)",
+    x = "Delta MAE: (With WSTS) - (Without WSTS) [US$ million]", y = NULL, color = NULL
+  ) +
+  theme_minimal(base_size = 10.5) +
+  theme(legend.position = "top", panel.grid.minor = element_blank())
+```
+
+**Interpretation of key paired comparisons:**
+
+- **Seasonal ARIMA with vs. without WSTS:** Although Seasonal ARIMA with WSTS has the lowest point MAE (813.00 vs. 832.00 US\$ million; $\Delta\text{MAE} = -19.01$, or $-2.28\%$), the gain is **not statistically significant under MAE** (Newey-West HAC 95% CI `[-46.61, +8.60]`, $p = 0.1748$; standard paired $t$ 95% CI `[-44.09, +6.08]`; Block Bootstrap 95% CI `[-52.65, +3.96]`; DM MAE $p = 0.1358$; Wilcoxon signed-rank $p = 0.7599$). The borderline MSE result (DM MSE $p = 0.0410$) is driven by a handful of extreme squared errors in 2026 rather than consistent month-to-month improvement (see Section 7).
+- **ETS with WSTS adjustment vs. ETS:** Adding the WSTS adjustment increases MAE slightly by $+4.38$ US\$ million ($+0.52\%$), which is not significant under MAE (Newey-West 95% CI `[-1.82, +10.59]`, $p = 0.1641$; DM MAE $p = 0.1975$) and statistically significantly *worse* under MSE (DM MSE $p = 0.0425$). Comparing `ETS + WSTS` against `ETS + constant` similarly yields $+5.52$ US\$ million (Newey-West 95% CI `[-2.97, +14.02]`, $p = 0.1996$), showing that WSTS adds no value over a simple bias shift.
+- **Fixed vs. expanding and growth regressions:** In the Milestone 4 fixed level regression, adding WSTS significantly worsens MAE by $+335.97$ US\$ million (Newey-West 95% CI `[+127.38, +544.57]`, $p = 0.0019$). Re-estimating monthly or modeling log-growth eliminates this penalty, yet WSTS still yields only small, non-significant reductions of $-12.14$ to $-16.17$ US\$ million ($p \ge 0.1474$).
+- **Model structure gains:** Seasonal ARIMA significantly beats both the fixed regression ($\Delta\text{MAE} = -310.86$, 95% HAC CI `[-471.88, -149.84]`, $p = 0.0002$) and Naive ($\Delta\text{MAE} = -367.29$, $p = 0.0002$). `ETS(M,A,M)` also significantly beats Naive ($\Delta\text{MAE} = -348.55$, $p = 0.0024$), while Seasonal ARIMA and ETS do not differ significantly from each other ($\Delta\text{MAE} = -18.75$, 95% HAC CI `[-100.24, +62.75]`, $p = 0.6488$).
+
+# In-Sample Parameter and Correlation 95% Confidence Intervals
+
+To understand *why* WSTS fails to improve out-of-sample forecasts, Tables 3 and 4 examine the training-period WSTS parameter estimates and the level versus growth correlations.
+
+```{r coef-table}
+ct_lm2_ols <- coeftest(lm2); ci_lm2_ols <- confint(lm2)
+ct_lm2_nw  <- coeftest(lm2, vcov. = NeweyWest(lm2, prewhite = FALSE))
+ci_lm2_nw  <- coefci(lm2, vcov. = NeweyWest(lm2, prewhite = FALSE))
+
+b_coef <- coef(fit_b)["wsts_lag2"]; b_se <- sqrt(vcov(fit_b)["wsts_lag2", "wsts_lag2"])
+b_ci <- b_coef + c(-1, 1) * qnorm(0.975) * b_se
+b_p  <- 2 * pnorm(-abs(b_coef / b_se))
+
+ct_adj_ols <- coeftest(adjustment); ci_adj_ols <- confint(adjustment)
+ct_adj_nw  <- coeftest(adjustment, vcov. = NeweyWest(adjustment, prewhite = FALSE))
+ci_adj_nw  <- coefci(adjustment, vcov. = NeweyWest(adjustment, prewhite = FALSE))
+
+ct_gm2_ols <- coeftest(gm2); ci_gm2_ols <- confint(gm2)
+ct_gm2_nw  <- coeftest(gm2, vcov. = NeweyWest(gm2, prewhite = FALSE))
+ci_gm2_nw  <- coefci(gm2, vcov. = NeweyWest(gm2, prewhite = FALSE))
+
+const_s <- mean_ci_suite(past$error)
+
+coef_df <- data.frame(
+  `Model and Parameter` = c(
+    "Level Regression (lm2): wsts_apac_lag2 (n=359)",
+    "SARIMA + WSTS (fit_b): wsts_lag2 (n=359)",
+    "ETS Adjustment (1995-2018): wsts_lag2 slope (n=288)",
+    "ETS Constant Adj (1995-2018): mean error (n=288)",
+    "Log-Growth Reg (gm2): dlog_wsts_lag2 (n=358)"
+  ),
+  Estimate = c(
+    sprintf("%.5f", ct_lm2_ols["wsts_apac_lag2_musd", 1]),
+    sprintf("%.5f", b_coef),
+    sprintf("%.5f", ct_adj_ols["wsts_lag2", 1]),
+    sprintf("%.2f", unname(const_s["est"])),
+    sprintf("%.5f", ct_gm2_ols["dlog_wsts_lag2", 1])
+  ),
+  `OLS / MLE 95% CI` = c(
+    fmt_ci(ci_lm2_ols["wsts_apac_lag2_musd", 1], ci_lm2_ols["wsts_apac_lag2_musd", 2], 5),
+    fmt_ci(b_ci[1], b_ci[2], 5),
+    fmt_ci(ci_adj_ols["wsts_lag2", 1], ci_adj_ols["wsts_lag2", 2], 5),
+    fmt_ci(unname(const_s["t_lo"]), unname(const_s["t_hi"]), 2),
+    fmt_ci(ci_gm2_ols["dlog_wsts_lag2", 1], ci_gm2_ols["dlog_wsts_lag2", 2], 5)
+  ),
+  `OLS/MLE p` = c(
+    fmt_p(ct_lm2_ols["wsts_apac_lag2_musd", 4]),
+    fmt_p(b_p),
+    fmt_p(ct_adj_ols["wsts_lag2", 4]),
+    fmt_p(unname(const_s["p_t"])),
+    fmt_p(ct_gm2_ols["dlog_wsts_lag2", 4])
+  ),
+  `Newey-West HAC 95% CI` = c(
+    fmt_ci(ci_lm2_nw["wsts_apac_lag2_musd", 1], ci_lm2_nw["wsts_apac_lag2_musd", 2], 5),
+    "--- (ARIMA MLE)",
+    fmt_ci(ci_adj_nw["wsts_lag2", 1], ci_adj_nw["wsts_lag2", 2], 5),
+    fmt_ci(unname(const_s["nw_lo"]), unname(const_s["nw_hi"]), 2),
+    fmt_ci(ci_gm2_nw["dlog_wsts_lag2", 1], ci_gm2_nw["dlog_wsts_lag2", 2], 5)
+  ),
+  `NW p` = c(
+    fmt_p(ct_lm2_nw["wsts_apac_lag2_musd", 4]),
+    "---",
+    fmt_p(ct_adj_nw["wsts_lag2", 4]),
+    fmt_p(unname(const_s["p_nw"])),
+    fmt_p(ct_gm2_nw["dlog_wsts_lag2", 4])
+  ),
+  check.names = FALSE
+)
+
+kable(coef_df, format = "latex", booktabs = TRUE, row.names = FALSE,
+      align = c("l", "r", "c", "r", "c", "r"),
+      caption = "In-sample WSTS parameter estimates with 95\\% confidence intervals.") %>%
+  kable_styling(latex_options = c("HOLD_position", "scale_down", "striped"), font_size = 8.5)
+```
+
+```{r cor-table}
+cor_list <- list(
+  list("Full sample (1989--2026), Dollar levels", cor.test(d$taiwan_export_musd, d$wsts_apac_lag2_musd)),
+  list("Full sample (1989--2026), Monthly log-growth", cor.test(d$dlog_y, d$dlog_wsts_lag2)),
+  list("Training (1989--2018), Dollar levels", cor.test(train$taiwan_export_musd, train$wsts_apac_lag2_musd)),
+  list("Training (1989--2018), Monthly log-growth", cor.test(train$dlog_y, train$dlog_wsts_lag2)),
+  list("Test (2019--2026), Dollar levels", cor.test(test$taiwan_export_musd, test$wsts_apac_lag2_musd)),
+  list("Test (2019--2026), Monthly log-growth", cor.test(test$dlog_y, test$dlog_wsts_lag2))
+)
+cor_df <- do.call(rbind, lapply(cor_list, function(x) {
+  ct <- x[[2]]
+  data.frame(
+    `Sample and Transformation` = x[[1]],
+    `n` = as.integer(ct$parameter + 2),
+    `Pearson r` = sprintf("%.4f", unname(ct$estimate)),
+    `95% CI (Fisher z)` = fmt_ci(ct$conf.int[1], ct$conf.int[2], 4),
+    `p-value` = fmt_p(ct$p.value),
+    check.names = FALSE
+  )
+}))
+rownames(cor_df) <- NULL
+kable(cor_df, format = "latex", booktabs = TRUE, row.names = FALSE,
+      align = c("l", "r", "r", "c", "r"),
+      caption = "Pearson correlation between Taiwan IC exports ($Y_t$) and earlier WSTS sales ($W_{t-2}$) with 95\\% confidence intervals.") %>%
+  kable_styling(latex_options = c("HOLD_position", "scale_down", "striped"), font_size = 8.5)
+```
+
+Tables 3 and 4 tell a coherent econometric story consistent with Stock and Watson (2003): in dollar levels, both series share a strong multi-decade upward trend ($r = 0.9597$, 95% CI `[0.9517, 0.9664]`), producing a highly significant in-sample level regression coefficient ($\hat{\beta}_{\text{WSTS}} = 0.10755$, NW $p = 0.0127$). Once common trend and seasonality are removed—whether via differencing in `SARIMA(0,1,1)(0,1,1)[12]` ($\hat{\beta} = 0.04172$, 95% CI `[-0.01186, +0.09531]`, $p = 0.1270$), ETS error regression ($\hat{\beta} = -0.00182$, NW $p = 0.4366$), or monthly log-growth ($\hat{\beta} = 0.07318$, NW $p = 0.3236$; $r = -0.0423$, 95% CI `[-0.1341, +0.0503]`, $p = 0.3706$)—the apparent predictive link disappears.
+
+# One-Step-Ahead 95% Prediction Interval Coverage
+
+In addition to 95% confidence intervals for MAE and model parameters, we evaluate how well each model's one-step-ahead **95% prediction interval** (PI) covers actual monthly exports during the 92 test months.
+
+```{r pi-table}
+pi_models <- c("regression", "regression_wsts", "sarima", "sarima_wsts", "ets")
+pi_labels <- c("Regression without WSTS", "Regression with WSTS",
+               "Seasonal ARIMA without WSTS", "Seasonal ARIMA with WSTS", "ETS(M,A,M)")
+pi_df <- do.call(rbind, lapply(seq_along(pi_models), function(k) {
+  m <- pi_models[k]
+  lo <- pi_lo[[m]]; hi <- pi_hi[[m]]; y <- pred$actual
+  k_cov <- sum(y >= lo & y <= hi)
+  bt <- prop.test(k_cov, length(y), conf.level = 0.95)
+  winkler <- (hi - lo) + (2 / 0.05) * pmax(lo - y, 0) + (2 / 0.05) * pmax(y - hi, 0)
+  data.frame(
+    Model = pi_labels[k],
+    `Covered Months` = sprintf("%d / %d", k_cov, length(y)),
+    `Empirical Coverage` = sprintf("%.1f%%", 100 * k_cov / length(y)),
+    `Coverage 95% CI` = sprintf("[%.1f%%, %.1f%%]", 100 * bt$conf.int[1], 100 * bt$conf.int[2]),
+    `Mean Width (US$M)` = sprintf("%.2f", mean(hi - lo)),
+    `Winkler Score` = sprintf("%.2f", mean(winkler)),
+    check.names = FALSE
+  )
+}))
+rownames(pi_df) <- NULL
+kable(pi_df, format = "latex", booktabs = TRUE, row.names = FALSE,
+      align = c("l", "c", "r", "c", "r", "r"),
+      caption = "Empirical coverage and Winkler interval score of one-step-ahead nominal 95\\% prediction intervals (Jan 2019--Aug 2026, $n = 92$). Lower Winkler score is better.") %>%
+  kable_styling(latex_options = c("HOLD_position", "scale_down", "striped"), font_size = 8.5)
+```
+
+Because `Regression` and `SARIMA` assume constant additive error variance estimated on the much smaller 1989–2018 export scale, their 95% prediction intervals are far too narrow in 2019–2026, covering only **26.1% to 41.3%** of test months. By contrast, `ETS(M,A,M)` models multiplicative errors that scale proportionally with export volume, achieving **100.0% coverage** (95% CI `[95.0%, 100.0%]`) and the best Winkler interval score (`4,970.27` vs. `17,966.23` for Seasonal ARIMA with WSTS).
+
+# Yearly Breakdown and 2019--2025 Sensitivity Check
+
+Table 6 provides annual paired MAE differences and 95% confidence intervals for both ETS and Seasonal ARIMA, followed by a sensitivity check excluding the partial, extreme-growth year 2026 (January–August).
+
+```{r yearly-table}
+yrs <- sort(unique(format(pred$date, "%Y")))
+yr_df <- do.call(rbind, lapply(yrs, function(yr) {
+  z <- pred[format(pred$date, "%Y") == yr, ]
+  d_ets <- abs(z$actual - z$ets_wsts) - abs(z$actual - z$ets)
+  d_sar <- abs(z$actual - z$sarima_wsts) - abs(z$actual - z$sarima)
+  t_ets <- t.test(d_ets); t_sar <- t.test(d_sar)
+  data.frame(
+    Year = yr, Months = nrow(z),
+    `ETS MAE` = sprintf("%.2f", mean(abs(z$actual - z$ets))),
+    `ETS+WSTS` = sprintf("%.2f", mean(abs(z$actual - z$ets_wsts))),
+    `ETS Diff [95% CI]` = sprintf("%+.2f %s", mean(d_ets), fmt_ci(t_ets$conf.int[1], t_ets$conf.int[2])),
+    `SARIMA MAE` = sprintf("%.2f", mean(abs(z$actual - z$sarima))),
+    `SARIMA+WSTS` = sprintf("%.2f", mean(abs(z$actual - z$sarima_wsts))),
+    `SARIMA Diff [95% CI]` = sprintf("%+.2f %s", mean(d_sar), fmt_ci(t_sar$conf.int[1], t_sar$conf.int[2])),
+    check.names = FALSE
+  )
+}))
+rownames(yr_df) <- NULL
+kable(yr_df, format = "latex", booktabs = TRUE, row.names = FALSE,
+      align = c("c", "r", "r", "r", "c", "r", "r", "c"),
+      caption = "Annual test MAE and paired WSTS difference with 95\\% $t$-CIs (US\\$ million; 2026 covers Jan--Aug only).") %>%
+  kable_styling(latex_options = c("HOLD_position", "scale_down", "striped"), font_size = 8.2)
+```
+
+```{r sens-2019-2025}
+sub25 <- pred[format(pred$date, "%Y") != "2026", ]
+sens_pairs <- list(
+  c("regression_wsts", "regression", "Reg + WSTS vs. Reg (Fixed)"),
+  c("sarima_wsts", "sarima", "SARIMA + WSTS vs. SARIMA"),
+  c("ets_wsts", "ets", "ETS + WSTS vs. ETS")
+)
+sens_df <- do.call(rbind, lapply(sens_pairs, function(p) {
+  eA <- sub25$actual - sub25[[p[1]]]; eB <- sub25$actual - sub25[[p[2]]]
+  s_d <- mean_ci_suite(abs(eA) - abs(eB), B = 5000)
+  dm1 <- dm.test(eA, eB, h = 1, power = 1)
+  data.frame(
+    `Comparison (2019--2025, n = 84)` = p[3],
+    `Delta MAE` = sprintf("%+.2f", unname(s_d["est"])),
+    `Standard t 95% CI` = fmt_ci(unname(s_d["t_lo"]), unname(s_d["t_hi"])),
+    `Newey-West HAC 95% CI` = fmt_ci(unname(s_d["nw_lo"]), unname(s_d["nw_hi"])),
+    `Block Boot 95% CI` = fmt_ci(unname(s_d["boot_lo"]), unname(s_d["boot_hi"])),
+    `p (NW)` = fmt_p(unname(s_d["p_nw"])),
+    `DM MAE p` = fmt_p(unname(dm1$p.value)),
+    check.names = FALSE
+  )
+}))
+rownames(sens_df) <- NULL
+kable(sens_df, format = "latex", booktabs = TRUE, row.names = FALSE,
+      align = c("l", "r", "c", "c", "c", "r", "r"),
+      caption = "Sensitivity analysis excluding 2026 (Jan 2019--Dec 2025, $n = 84$ months; US\\$ million).") %>%
+  kable_styling(latex_options = c("HOLD_position", "scale_down", "striped"), font_size = 8.2)
+```
+
+Every single year's 95% confidence interval crosses zero for both ETS and Seasonal ARIMA. Moreover, when excluding the eight extreme months of 2026, the difference between `SARIMA + WSTS` and `SARIMA` virtually vanishes ($\Delta\text{MAE} = -1.40$ US\$ million, Newey-West 95% CI `[-13.07, +10.26]`, $p = 0.8114$; DM MAE $p = 0.8313$), reinforcing the conclusion that WSTS Asia Pacific sales do not provide a statistically reliable accuracy improvement over Taiwan's own export history.
+
+# Ready-to-Use Summary for Final Report Section 5.4
+
+> To evaluate whether the observed differences in test MAE reflect reliable improvements rather than sampling noise, we construct **95% confidence intervals** and conduct paired forecast accuracy tests across the 92 monthly test observations (January 2019 to August 2026). Because monthly time-series forecast errors exhibit serial correlation, heteroskedasticity from multi-year export growth, and right-skewness, we use **Newey-West HAC 95% confidence intervals** and **Diebold-Mariano (DM) tests** (with small-sample correction) as our primary inference tools, alongside **standard $t$-intervals** (i.i.d. baseline) and **Moving Block Bootstrap 95% intervals** ($B = 5{,}000$, 6-month blocks) as robustness checks.
+>
+> Across every specification, adding earlier WSTS sales does not yield a statistically significant reduction in MAE. In the fixed linear regression, adding WSTS significantly worsens MAE by $+335.97$ US\$ million (Newey-West 95% CI `[+127.38, +544.57]`, $p = 0.0019$; DM MAE $p = 0.0006$). In Seasonal ARIMA, the $-19.01$ US\$ million reduction ($-2.28\%$) is not statistically significant (Newey-West 95% CI `[-46.61, +8.60]`, $p = 0.1748$; standard $t$ 95% CI `[-44.09, +6.08]`; Block Bootstrap 95% CI `[-52.65, +3.96]`; DM MAE $p = 0.1358$; Wilcoxon $p = 0.7599$) and shrinks to $-1.40$ US\$ million ($p = 0.8114$) when 2026 is excluded. Likewise, the ETS WSTS adjustment increases MAE by $+4.38$ US\$ million (Newey-West 95% CI `[-1.82, +10.59]`, $p = 0.1641$), and supplementary expanding-window and log-growth specifications also show non-significant WSTS effects ($p \ge 0.1474$). In contrast, moving from Naive or fixed regression to Seasonal ARIMA or `ETS(M,A,M)` produces highly significant MAE reductions of $311$--$367$ US\$ million ($p \le 0.0024$). Because some test results were viewed before this exploratory comparison, all confidence intervals and $p$-values should be interpreted as exploratory measures of uncertainty.

@@ -1,0 +1,6 @@
+"Model","Covered","Coverage_pct","Cov_CI95_lo","Cov_CI95_hi","Avg_Width_MUSD","Winkler_Score"
+"Regression without WSTS","38/92",41.3,31.3,52.1,1398.18,24923.09
+"Regression with WSTS","24/92",26.1,17.7,36.5,1499.77,33795.09
+"Seasonal ARIMA without WSTS","38/92",41.3,31.3,52.1,1060.56,18868.85
+"Seasonal ARIMA with WSTS","38/92",41.3,31.3,52.1,1059,17966.23
+"ETS(M,A,M)","92/92",100,95,100,4970.27,4970.27

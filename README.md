@@ -6,6 +6,8 @@ We study whether WSTS Asia Pacific semiconductor sales help predict Taiwan's mon
 
 ## Find our work
 
+- [Final report and Gordon's statistical analysis](final_report/): submitted report, original R Markdown, statistical tables, and figures.
+
 - [Milestone 1](milestone1/): project setup.
 - [Milestone 2](milestone2/): [research proposal](milestone2/Milestone2_Research_Proposal_EN.pdf) and initial data preparation.
 - [Milestone 3](Milestone3_Team_Package/): [figures and write-up](Milestone3_Team_Package/上傳的檔案final%20upload%20file/Milestone3_Initial_Analysis.pdf), [R Markdown](Milestone3_Team_Package/上傳的檔案final%20upload%20file/Milestone3_Initial_Analysis.Rmd), [figure code](Milestone3_Team_Package/scripts/make_figures.R).
