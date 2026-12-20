@@ -11,6 +11,7 @@ We study whether WSTS Asia Pacific semiconductor sales help predict Taiwan's mon
 - [Milestone 3](Milestone3_Team_Package/): [figures and write-up](Milestone3_Team_Package/上傳的檔案final%20upload%20file/Milestone3_Initial_Analysis.pdf), [R Markdown](Milestone3_Team_Package/上傳的檔案final%20upload%20file/Milestone3_Initial_Analysis.Rmd), [figure code](Milestone3_Team_Package/scripts/make_figures.R).
 - [Milestone 4](milestone4/): [forecast results PDF](milestone4/Milestone4_Forecast_Results.pdf), [R Markdown](milestone4/Milestone4_Forecast_Results.Rmd), [analysis script](milestone4/forecast_analysis.R).
 - [Further analysis](Group8_Further_Analysis/): exploratory ETS and seasonal ARIMA comparisons, including WSTS adjustments; [PDF](Group8_Further_Analysis/Further_Analysis.pdf), [R Markdown](Group8_Further_Analysis/Further_Analysis.Rmd), and [data](Group8_Further_Analysis/monthly_data.csv).
+- [Final report forecast checks](Group8_Further_Analysis/report_checks/): paired forecast errors, block bootstrap, SARIMA diagnostics, and comparisons after removing each model's largest errors.
 - [Clean data](Milestone3_Team_Package/data_clean/monthly_data.csv) and [codebook](Milestone3_Team_Package/data_clean/codebook.csv).
 
 ## Reproduce the results
