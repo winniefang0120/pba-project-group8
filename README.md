@@ -2,7 +2,7 @@
 
 **Team:** Winnie Fang, Edbert Louise, Gordon Li
 
-We study whether WSTS Asia Pacific semiconductor sales help predict Taiwan's monthly integrated circuit exports (CCC 8542).
+We study whether WSTS（World Semiconductor Trade Statistics) Asia Pacific semiconductor sales help predict Taiwan's monthly integrated circuit exports (CCC 8542).
 
 ## Find our work
 
